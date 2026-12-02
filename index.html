@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tramvajová zastávka Dělnická</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--text:#14171c;--mute:#6b7280;--line:#e5e7eb;--accent:#c8102e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#1a1d23;--text:#f1f3f6;--mute:#9aa3b2;--line:#2a2e36;--accent:#ff4d63;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--text);padding:16px;max-width:560px;margin-inline:auto}
+header{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:12px}
+h1{font-size:1.3rem;margin:0}
+.status{font-size:.8rem;color:var(--mute)}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#9ca3af;margin-right:6px}
+.dot.ok{background:#22c55e}.dot.err{background:#ef4444}
+.card{background:var(--card);border-radius:14px;padding:4px 16px;border:1px solid var(--line)}
+.row{display:flex;align-items:center;gap:14px;padding:14px 0;border-bottom:1px solid var(--line)}
+.row:last-child{border:0}
+.line{min-width:54px;text-align:center;background:var(--accent);color:#fff;font-weight:700;font-size:1.3rem;border-radius:10px;padding:6px 0}
+.dest{flex:1;font-size:1.05rem}
+.dest small{display:block;color:var(--mute);font-size:.78rem;margin-top:2px}
+.min{font-size:1.7rem;font-weight:700;font-variant-numeric:tabular-nums;text-align:right;min-width:78px}
+.min span{font-size:.85rem;font-weight:500;color:var(--mute)}
+.empty{padding:24px 0;text-align:center;color:var(--mute)}
+.controls{display:flex;gap:8px;margin:12px 0;flex-wrap:wrap}
+select,input,button{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text)}
+input{flex:1;min-width:180px}
+button{cursor:pointer;background:var(--accent);color:#fff;border:0}
+.hint{font-size:.78rem;color:var(--mute);margin-top:10px;line-height:1.4}
+</style>
+</head>
+<body>
+<header>
+  <h1>🚋 Tramvajová zastávka Dělnická</h1>
+  <div class="status"><span class="dot" id="dot"></span><span id="st">načítám…</span></div>
+</header>
+
+<div class="controls">
+  <select id="plat"><option value="">Všechny směry</option></select>
+</div>
+
+<div class="card" id="list"><div class="empty">Načítám…</div></div>
+
+<p class="hint">Data: Pražská integrovaná doprava (Golemio API). Odjezdy se stahují každých 20 s, minuty se přepočítávají každou vteřinu. Kategorie A = směr Vltavská, kategorie B = směr nádraží Holešovice. Směr si vybereš v menu.</p>
+
+<script>
+// Adresa tvého Cloudflare Workeru (klíč je uložený jen tam)
+const API = "https://tramvaj.phusa.workers.dev/";
+const $ = id => document.getElementById(id);
+const STOP = "Dělnická";
+let deps = [], platforms = new Set();
+const DIR = { A: "A – směr Vltavská", B: "B – směr nádraží Holešovice" };
+const dirLabel = p => DIR[p] || ("Nástupiště " + p);
+
+const store = {
+  get(k){ try { return localStorage.getItem(k) || "" } catch(e){ return "" } },
+  set(k,v){ try { localStorage.setItem(k,v) } catch(e){} }
+};
+
+$("plat").onchange = () => { store.set("golemio_plat", $("plat").value); render(); };
+
+function setStatus(cls, text){ $("dot").className = "dot " + cls; $("st").textContent = text; }
+
+async function load(){
+  const url = `${API}?names[]=${encodeURIComponent(STOP)}&minutesAfter=45&limit=40&preferredTimezone=Europe/Prague`;
+  try{
+    const r = await fetch(url);
+    if(r.status === 429){ setStatus("err", "limit požadavků (429)"); return; }
+    if(!r.ok){ setStatus("err", "chyba " + r.status); return; }
+    const data = await r.json();
+    deps = (data.departures || []).filter(d => d.route && d.route.type === 0);
+    platforms = new Set(deps.map(d => d.stop && d.stop.platform_code).filter(Boolean));
+    fillPlatforms();
+    setStatus("ok", "aktualizováno " + new Date().toLocaleTimeString("cs-CZ"));
+    render();
+  }catch(e){ setStatus("err", "bez připojení"); }
+}
+
+function fillPlatforms(){
+  const sel = $("plat"), cur = store.get("golemio_plat");
+  const have = [...sel.options].map(o => o.value);
+  [...platforms].sort().forEach(p => {
+    if(!have.includes(p)){
+      const o = document.createElement("option");
+      o.value = p; o.textContent = dirLabel(p); sel.appendChild(o);
+    }
+  });
+  if(cur && [...sel.options].some(o => o.value === cur)) sel.value = cur;
+}
+
+function render(){
+  const now = Date.now(), plat = $("plat").value;
+  const rows = deps
+    .filter(d => !plat || (d.stop && d.stop.platform_code) === plat)
+    .map(d => {
+      const t = new Date((d.departure_timestamp.predicted || d.departure_timestamp.scheduled)).getTime();
+      return { line: d.route.short_name, head: d.trip && d.trip.headsign, p: d.stop && d.stop.platform_code,
+               min: Math.max(0, Math.ceil((t - now) / 60000)), delay: d.delay && d.delay.minutes };
+    })
+    .sort((a,b) => a.min - b.min)
+    .slice(0, 8);
+
+  $("list").innerHTML = rows.length ? rows.map(r => `
+    <div class="row">
+      <div class="line">${r.line}</div>
+      <div class="dest">${r.head || ""}<small>${r.p ? dirLabel(r.p) : ""}${r.delay ? " · zpoždění " + r.delay + " min" : ""}</small></div>
+      <div class="min">${r.min === 0 ? "teď" : r.min + " <span>min</span>"}</div>
+    </div>`).join("") : '<div class="empty">Žádné odjezdy.</div>';
+}
+
+load();
+setInterval(load, 20000);
+setInterval(render, 1000);
+</script>
+</body>
+</html>
